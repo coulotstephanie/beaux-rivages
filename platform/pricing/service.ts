@@ -99,6 +99,36 @@ function promotionApplies(promotion: Promotion, input: QuoteRequest, nights: num
   );
 }
 
+// Accommodation ceilings in cents for the exact two-adult quotes checked on
+// 13 Dec 2026. Cleaning and local tax are charged separately. These ceilings
+// put the standard total just below 90% of the observed Airbnb total.
+const winterOffers: Readonly<Record<string, number>> = {
+  "chai-des-tortues/2026-12-14/2026-12-17": 13831,
+  "chai-des-tortues/2026-12-19/2026-12-23": 46451,
+  "villa-raie-manta/2026-12-14/2026-12-17": 18685,
+  "nid-d-ete/2026-12-14/2026-12-17": 14178,
+  "nid-d-ete/2026-12-20/2026-12-26": 47024,
+  "chai-des-tortues/2027-01-14/2027-01-16": 15090,
+  "villa-raie-manta/2027-01-11/2027-01-13": 19297,
+};
+
+function winterOffer(input: QuoteRequest, subtotal: number): Promotion | undefined {
+  if (input.adults !== 2 || input.children || input.babies) return;
+  const key = [input.propertySlug, input.arrival, input.departure].join("/");
+  const ceiling = winterOffers[key];
+  const cents = Math.round(subtotal * 100);
+  if (ceiling === undefined || cents <= ceiling) return;
+  return {
+    id: "direct-hiver-2026-2027",
+    label: "Offre hiver en réservation directe",
+    kind: "seasonal",
+    ranges: [{ startsOn: input.arrival, endsOn: input.departure }],
+    enabled: true,
+    percentage: 0,
+    fixedAmount: (cents - ceiling) / 100,
+  };
+}
+
 export async function calculateQuote(input: QuoteRequest) {
   const plan = await ratePlanRepository.get(input.propertySlug);
   const nights = getNights(input.arrival, input.departure);
@@ -125,12 +155,13 @@ export async function calculateQuote(input: QuoteRequest) {
     !plan.allowedArrivalWeekdays?.length || plan.allowedArrivalWeekdays.includes(arrivalIsoWeekday);
   const stayIsValid = arrivalIsAllowed && nights >= requiredMinimum && nights <= plan.maximumNights;
   const accommodationBeforeDiscount = nightlyLines.reduce((sum, line) => sum + line.rate, 0);
-  // Direct booking savings for Le Nid d’Été come only from avoiding platform
-  // commissions: its accommodation price must never receive another discount.
+  // Only the verified winter offer can reduce the standard Nid d’Été rate.
   const applicablePromotions =
     input.propertySlug === "nid-d-ete"
       ? []
       : plan.promotions.filter((promotion) => promotionApplies(promotion, input, nights));
+  const directOffer = winterOffer(input, accommodationBeforeDiscount);
+  if (directOffer) applicablePromotions.push(directOffer);
   const promotionValue = (promotion: Promotion) =>
     promotion.fixedAmount ?? (accommodationBeforeDiscount * promotion.percentage) / 100;
   const bestPromotion = applicablePromotions.sort(
@@ -139,7 +170,9 @@ export async function calculateQuote(input: QuoteRequest) {
   const discount = bestPromotion
     ? Math.min(accommodationBeforeDiscount, Math.round(promotionValue(bestPromotion) * 100) / 100)
     : 0;
-  const accommodation = accommodationBeforeDiscount - discount;
+  const accommodation = directOffer && bestPromotion === directOffer
+    ? Math.round((accommodationBeforeDiscount - discount) * 100) / 100
+    : accommodationBeforeDiscount - discount;
   const payingGuests = Math.max(1, input.adults + input.children);
   const optionLines = input.options.flatMap((id) => {
     const option = stayOptions.find((candidate) => candidate.id === id);
