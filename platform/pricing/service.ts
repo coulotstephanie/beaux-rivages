@@ -124,7 +124,7 @@ function winterOffer(input: QuoteRequest, subtotal: number): Promotion | undefin
     kind: "seasonal",
     ranges: [{ startsOn: input.arrival, endsOn: input.departure }],
     enabled: true,
-    percentage: 0,
+    percentage: Math.round(((cents - ceiling) * 1000) / cents) / 10,
     fixedAmount: (cents - ceiling) / 100,
   };
 }
